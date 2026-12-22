@@ -16,3 +16,5 @@ Achievements: unbound
 Prestige: unbound
 
 I left some options unbound by default because I believe they won't be utilized that often, and so it should reduce any possible conflicts with other mods.
+
+######  if you'd like to support me you can do so on [ko-fi](https://ko-fi.com/desze). thank you! :3
