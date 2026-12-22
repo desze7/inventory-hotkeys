@@ -1,395 +1,485 @@
-using BepInEx;
-using BepInEx.Configuration;
-using Comfort.Common;
-using EFT;
-using EFT.UI;
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using BepInEx;
+using BepInEx.Configuration;
+using BepInEx.Logging;
+using BepInEx.Unity.IL2CPP;
+using EFT.UI;
+using Il2CppInterop.Runtime.Injection;
+using Il2CppInterop.Runtime.InteropTypes.Arrays;
 using UnityEngine;
 using UnityEngine.EventSystems;
+using UnityEngine.SceneManagement;
 
-namespace InventoryTabsHotkey
+// hi! :3
+
+namespace desze.InventoryHotkeys
 {
-    [BepInPlugin(PluginGuid, PluginName, PluginVersion)]
-    public class InventoryTabsHotkeyPlugin : BaseUnityPlugin
+    [BepInPlugin("com.desze.invhotkeys", "desze ⁺ ₊ ˚.⋆ Inventory Hotkeys", "2.1.0")]
+    public class Plugin : BasePlugin
     {
-        private const string PluginGuid = "com.desze.invtabshotkey";
-        private const string PluginName = "desze-Inventory Tabs Hotkey";
-        private const string PluginVersion = "1.2.2";
+        internal static ManualLogSource Logger;
+        internal static ConfigEntry<bool> EnableInMainMenu;
+        internal static ConfigEntry<bool> SaveLogs;
+        internal static ConfigEntry<KeyCode> NextTab;
+        internal static ConfigEntry<KeyCode> PreviousTab;
+        internal static ConfigEntry<KeyCode> NextSubTab;
+        internal static ConfigEntry<KeyCode> PreviousSubTab;
+        internal static readonly Dictionary<EInventoryTab, ConfigEntry<KeyCode>> JumpKeys =
+            new Dictionary<EInventoryTab, ConfigEntry<KeyCode>>();
 
-        private const BindingFlags DeclaredInstance =
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-
-        private static ConfigEntry<KeyboardShortcut> _nextTabKey;
-        private static ConfigEntry<KeyboardShortcut> _prevTabKey;
-        private static ConfigEntry<bool> _enableInMainMenu;
-        private Dictionary<EInventoryTab, ConfigEntry<KeyboardShortcut>> _jumpKeys;
-
-        private FieldInfo _controllerField;
-        private FieldInfo _tabsField;
-        private PropertyInfo _selectedIndexProperty;
-        private MethodInfo _showMethod;
-        private MethodInfo _tryHideMethod;
-        private FieldInfo _tabDictionaryField;
-
-        private bool _controllerResolved;
-        private bool _controllerResolveFailed;
-        private bool _dictionaryResolveFailed;
-
-        private void Awake()
+        private static readonly Dictionary<string, KeyCode> JumpDefaults = new Dictionary<string, KeyCode>
         {
-            _nextTabKey = Config.Bind(
-                "Hotkeys",
-                "Next Tab",
-                new KeyboardShortcut(KeyCode.E),
-                "Moves to the next inventory tab.");
+            ["Overall"] = KeyCode.C,
+            ["Gear"] = KeyCode.G,
+            ["Health"] = KeyCode.R,
+            ["Map"] = KeyCode.M,
+            ["Quests"] = KeyCode.T,
+        };
 
-            _prevTabKey = Config.Bind(
-                "Hotkeys",
-                "Previous Tab",
-                new KeyboardShortcut(KeyCode.Q),
-                "Moves to the previous inventory tab.");
+        private static readonly Dictionary<string, int> JumpOrders = new Dictionary<string, int>
+        {
+            ["Overall"] = 9,
+            ["Gear"] = 8,
+            ["Health"] = 7,
+            ["Customization"] = 6,
+            ["Skills"] = 5,
+            ["Map"] = 4,
+            ["Tasks"] = 3,
+            ["Achievements"] = 2,
+            ["Prestige"] = 1,
+        };
 
-            _enableInMainMenu = Config.Bind(
-                "General",
-                "Enable in the main menu",
-                true,
-                "If disabled, the mod won't do anything while you're in the main menu" +
-                "(it will still work normally in raid).");
-
-            _jumpKeys = new Dictionary<EInventoryTab, ConfigEntry<KeyboardShortcut>>
-            {
-                [EInventoryTab.Overall] = Config.Bind(
-                    "Jump To Tab", "Overall Tab", new KeyboardShortcut(KeyCode.C),
-                    "Jumps directly to the Overall tab."),
-                [EInventoryTab.Gear] = Config.Bind(
-                    "Jump To Tab", "Gear Tab", new KeyboardShortcut(KeyCode.G),
-                    "Jumps directly to the Gear tab."),
-                [EInventoryTab.Health] = Config.Bind(
-                    "Jump To Tab", "Health Tab", new KeyboardShortcut(KeyCode.R),
-                    "Jumps directly to the Health tab."),
-                [EInventoryTab.Skills] = Config.Bind(
-                    "Jump To Tab", "Skills Tab", new KeyboardShortcut(KeyCode.J),
-                    "Jumps directly to the Skills tab."),
-                [EInventoryTab.Map] = Config.Bind(
-                    "Jump To Tab", "Map Tab", new KeyboardShortcut(KeyCode.M),
-                    "Jumps directly to the Map tab."),
-                [EInventoryTab.Notes] = Config.Bind(
-                    "Jump To Tab", "Tasks Tab", new KeyboardShortcut(KeyCode.T),
-                    "Jumps directly to the Tasks tab."),
-                [EInventoryTab.Achievements] = Config.Bind(
-                    "Jump To Tab", "Achievements Tab", new KeyboardShortcut(KeyCode.K),
-                    "Jumps directly to the Achievements tab."),
-                [EInventoryTab.Prestige] = Config.Bind(
-                    "Jump To Tab", "Prestige Tab", new KeyboardShortcut(KeyCode.L),
-                    "Jumps directly to the Prestige tab."),
-            };
-
-            Logger.LogInfo("[InventoryTabsHotkey] Successfully Loaded.");
+        internal class ConfigurationManagerAttributes
+        {
+            public int? Order;
         }
 
-        private void Update()
+        public override void Load()
         {
-            if (_controllerResolveFailed)
+            Logger = Log;
+
+            EnableInMainMenu = Config.Bind("General", "Enable in the main menu", true,
+                "Untick to disable the hotkeys while in the main menu. They will still work in raid.");
+
+            SaveLogs = Config.Bind("General", "Save logs", false,
+                "Enable to write logs about this mod. Keep it off unless you have a reason not to.");
+
+            NextTab = Config.Bind("Hotkeys", "Next tab", KeyCode.E,
+                new ConfigDescription("Move to the next inventory tab.", null,
+                    new ConfigurationManagerAttributes { Order = 4 }));
+
+            PreviousTab = Config.Bind("Hotkeys", "Previous tab", KeyCode.Q,
+                new ConfigDescription("Move to the previous inventory tab.", null,
+                    new ConfigurationManagerAttributes { Order = 3}));
+
+            NextSubTab = Config.Bind("Hotkeys", "Next sub tab", KeyCode.D,
+                new ConfigDescription("Move to the next sub tab inside the Tasks tab (Story, Side, Operational).", null,
+                    new ConfigurationManagerAttributes { Order = 2}));
+
+            PreviousSubTab = Config.Bind("Hotkeys", "Previous sub tab", KeyCode.A,
+                new ConfigDescription("Move to the previous sub tab inside the Task tab (Story, Side, Operational).", null,
+                    new ConfigurationManagerAttributes { Order = 1}));
+
+            foreach (EInventoryTab tab in Enum.GetValues(typeof(EInventoryTab)))
             {
+                string name = tab.ToString();
+                if (name == "Unchanged")
+                    continue;
+
+                JumpDefaults.TryGetValue(name, out KeyCode key);
+                string label = name == "Notes" || name == "Quests" ? "Tasks" : name;
+                JumpOrders.TryGetValue(label, out int order);
+
+                JumpKeys[tab] = Config.Bind("Jump to tab", label + " Tab", key,
+                    new ConfigDescription($"Jump straight to the {label} tab. Set to None to disable.", null,
+                        new ConfigurationManagerAttributes { Order = order }));
+            }
+
+            ClassInjector.RegisterTypeInIl2Cpp<Runner>();
+
+            var go = new GameObject("desze.InventoryHotkeys");
+            UnityEngine.Object.DontDestroyOnLoad(go);
+            go.hideFlags = HideFlags.HideAndDontSave;
+            go.AddComponent<Runner>();
+
+            LogInfo("[desze] Inventory Hotkeys loaded.");
+        }
+
+        internal static void LogInfo(object data)
+        {
+            if (SaveLogs != null && SaveLogs.Value)
+                Logger.LogInfo(data);
+        }
+
+        internal static void LogWarning(object data)
+        {
+            if (SaveLogs != null && SaveLogs.Value)
+                Logger.LogWarning(data);
+        }
+
+        internal static void LogError(object data)
+        {
+            if (SaveLogs != null && SaveLogs.Value)
+                Logger.LogError(data);
+        }
+    }
+
+    internal sealed class TabAccess
+    {
+        private const BindingFlags Flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+
+        private const string SubTabGroup = "TasksPart/QuestTypeGroup";
+
+        private sealed class Shape
+        {
+            public PropertyInfo Tabs;
+            public PropertyInfo Index;
+            public MethodInfo Show;
+            public MethodInfo TryHide;
+        }
+
+        private PropertyInfo _controller;
+        private Shape _shape;
+        private PropertyInfo _dictionary;
+        private MethodInfo _tryGetValue;
+        private PropertyInfo _interactable;
+        private bool _noController;
+        private bool _noDictionary;
+        private bool _noSubTabs;
+        private bool _searchedInteractable;
+        private readonly HashSet<string> _logged = new HashSet<string>();
+
+        public void Cycle(InventoryScreen screen, int direction)
+        {
+            object controller = GetController(screen);
+            if (controller != null)
+                CycleTabs(controller, _shape, direction);
+        }
+
+        public void CycleSub(InventoryScreen screen, int direction)
+        {
+            if (_noSubTabs)
+                return;
+
+            var tasks = screen.GetComponentInChildren<TasksScreen>(false);
+            if (tasks == null)
+                return;
+
+            Transform group = tasks.transform.Find(SubTabGroup);
+            if (group == null)
+            {
+                _noSubTabs = true;
+                Plugin.LogWarning($"Could not find '{SubTabGroup}' under the Tasks panel, the sub tab hotkeys are disabled.");
                 return;
             }
 
-            int shiftDirection = 0;
-            EInventoryTab? jumpTarget = null;
+            var toggles = new List<UnityEngine.UI.Toggle>();
+            foreach (var toggle in group.GetComponentsInChildren<UnityEngine.UI.Toggle>(false))
+                toggles.Add(toggle);
 
-            if (_nextTabKey.Value.IsDown())
+            if (toggles.Count < 2)
+                return;
+
+            toggles.Sort((a, b) => a.transform.position.x.CompareTo(b.transform.position.x));
+
+            int current = toggles.FindIndex(t => t.isOn);
+            int start = current >= 0 ? current : (direction > 0 ? -1 : toggles.Count);
+            int steps = current >= 0 ? toggles.Count - 1 : toggles.Count;
+
+            for (int step = 1; step <= steps; step++)
             {
-                shiftDirection = 1;
-            }
-            else if (_prevTabKey.Value.IsDown())
-            {
-                shiftDirection = -1;
-            }
-            else
-            {
-                foreach (KeyValuePair<EInventoryTab, ConfigEntry<KeyboardShortcut>> jumpKey in _jumpKeys)
+                var next = toggles[((start + direction * step) % toggles.Count + toggles.Count) % toggles.Count];
+                if (!next.interactable)
+                    continue;
+
+                next.isOn = true;
+                foreach (var other in toggles)
                 {
-                    if (jumpKey.Value.Value.IsDown())
-                    {
-                        jumpTarget = jumpKey.Key;
-                        break;
-                    }
+                    if (other != next && other.isOn)
+                        other.isOn = false;
                 }
-            }
 
-            if (shiftDirection == 0 && jumpTarget == null)
-            {
                 return;
-            }
-
-            if (!Singleton<GameWorld>.Instantiated && !_enableInMainMenu.Value)
-            {
-                return;
-            }
-
-            if (shiftDirection != 0)
-            {
-                ShiftTab(shiftDirection);
-            }
-            else
-            {
-                JumpToTab(jumpTarget.Value);
             }
         }
 
-        private void ShiftTab(int direction)
+        public void Jump(InventoryScreen screen, EInventoryTab tab)
         {
-            if (!TryGetController(out InventoryScreen inventoryScreen, out object controller))
-            {
-                return;
-            }
-
-            Tab[] allTabs = _tabsField.GetValue(controller) as Tab[];
-            if (allTabs == null || allTabs.Length == 0)
-            {
-                return;
-            }
-
-            int currentIndex = (int)_selectedIndexProperty.GetValue(controller, null);
-            if (currentIndex < 0)
-            {
-                return;
-            }
-
-            int nextIndex = ((currentIndex + direction) % allTabs.Length + allTabs.Length) % allTabs.Length;
-            SwitchTo(controller, allTabs[nextIndex]);
-        }
-
-        private void JumpToTab(EInventoryTab tab)
-        {
-            if (!TryGetController(out InventoryScreen inventoryScreen, out object controller))
-            {
-                return;
-            }
-
-            IReadOnlyDictionary<EInventoryTab, Tab> tabDictionary = GetTabDictionary(inventoryScreen);
-            if (tabDictionary == null || !tabDictionary.TryGetValue(tab, out Tab targetTab) || targetTab == null)
-            {
-                return;
-            }
-
-            SwitchTo(controller, targetTab);
-        }
-
-        private void SwitchTo(object controller, Tab tab)
-        {
-            try
-            {
-                _tryHideMethod.Invoke(controller, null);
-                _showMethod.Invoke(controller, new object[] { tab, true });
-            }
-            catch (Exception e)
-            {
-                Logger.LogError($"[InventoryTabsHotkey] Switching tabs threw: {e.InnerException ?? e}");
-            }
-        }
-
-        private bool TryGetController(out InventoryScreen inventoryScreen, out object controller)
-        {
-            controller = null;
-            inventoryScreen = null;
-
-            if (IsTypingInTextField())
-            {
-                return false;
-            }
-
-            if (IsHoldingLeftMouseButton())
-            {
-                return false;
-            }
-
-            inventoryScreen = Singleton<CommonUI>.Instance?.InventoryScreen;
-            if (inventoryScreen == null || !inventoryScreen.isActiveAndEnabled)
-            {
-                return false;
-            }
-
-            if (!ResolveController(inventoryScreen))
-            {
-                return false;
-            }
-
-            controller = _controllerField.GetValue(inventoryScreen);
+            object controller = GetController(screen);
             if (controller == null)
-            {
-                return false;
-            }
+                return;
 
-            return true;
+            Tab target = Lookup(screen, tab);
+            if (target != null && IsAvailable(target))
+                Select(controller, _shape, target);
         }
 
-        private bool ResolveController(InventoryScreen inventoryScreen)
+        private void CycleTabs(object controller, Shape shape, int direction)
         {
-            if (_controllerResolved)
+            var tabs = shape.Tabs.GetValue(controller) as Il2CppReferenceArray<Tab>;
+            if (tabs == null || tabs.Length == 0)
+                return;
+
+            int current = (int)shape.Index.GetValue(controller);
+            if (current < 0)
+                return;
+
+            for (int step = 1; step < tabs.Length; step++)
             {
+                Tab next = tabs[((current + direction * step) % tabs.Length + tabs.Length) % tabs.Length];
+                if (!IsAvailable(next))
+                    continue;
+
+                Select(controller, shape, next);
+                return;
+            }
+        }
+
+        private static void Select(object controller, Shape shape, Tab tab)
+        {
+            shape.TryHide.Invoke(controller, null);
+            shape.Show.Invoke(controller, new object[] { tab, true });
+        }
+
+        // tabs are unavailable when they're hidden or grayed out
+        // in-raid that's the Customization (hidden) and Prestige (grayed out) tabs
+        private bool IsAvailable(Tab tab)
+        {
+            string reason = null;
+
+            if (!tab.gameObject.activeInHierarchy)
+                reason = "it is hidden";
+            else if (!IsInteractable(tab))
+                reason = "it is greyed out";
+
+            if (reason == null)
                 return true;
-            }
 
-            foreach (FieldInfo field in GetAllFields(inventoryScreen.GetType()))
-            {
-                if (TryMatchController(field))
-                {
-                    _controllerField = field;
-                    _controllerResolved = true;
-                    Logger.LogInfo($"[InventoryTabsHotkey] Found tab controller: field '{field.Name}' of type '{field.FieldType.Name}'.");
-                    return true;
-                }
-            }
-
-            _controllerResolveFailed = true;
-            Logger.LogError("[InventoryTabsHotkey] Could not find the tab controller on InventoryScreen." +
-                            "The inventory screen was probably restructured in this game version." +
-                            "Check the warnings above this line, and re-decompile InventoryScreen to compare.");
+            if (_logged.Add(tab.name + reason))
+                Plugin.LogInfo($"Skipping the {tab.name} tab: {reason}.");
             return false;
         }
 
-        private bool TryMatchController(FieldInfo field)
+        private bool IsInteractable(Tab tab)
         {
-            Type controllerType = field.FieldType;
-            if (controllerType.IsPrimitive || controllerType.IsEnum || controllerType.IsArray ||
-                controllerType.IsInterface || controllerType == typeof(string))
+            if (!_searchedInteractable)
             {
+                _searchedInteractable = true;
+                _interactable = Array.Find(typeof(Tab).GetProperties(Flags),
+                    p => p.PropertyType == typeof(bool) &&
+                         string.Equals(p.Name, "Interactable", StringComparison.OrdinalIgnoreCase));
+            }
+
+            if (_interactable != null && !(bool)_interactable.GetValue(tab))
                 return false;
-            }
 
-            FieldInfo tabsField = null;
-            MethodInfo showMethod = null;
-            MethodInfo tryHideMethod = null;
-            PropertyInfo namedIndexProperty = null;
-            PropertyInfo anyIntProperty = null;
-            int intPropertyCount = 0;
-
-            for (Type type = controllerType; type != null && type != typeof(object); type = type.BaseType)
-            {
-                foreach (FieldInfo f in type.GetFields(DeclaredInstance))
-                {
-                    if (tabsField == null && f.FieldType == typeof(Tab[]))
-                    {
-                        tabsField = f;
-                    }
-                }
-
-                foreach (MethodInfo m in type.GetMethods(DeclaredInstance))
-                {
-                    ParameterInfo[] parameters = m.GetParameters();
-
-                    if (m.ReturnType == typeof(void) && parameters.Length == 2 &&
-                        parameters[0].ParameterType == typeof(Tab) && parameters[1].ParameterType == typeof(bool))
-                    {
-                        if (m.Name == "Show")
-                        {
-                            showMethod = m;
-                        }
-                        else if (m.Name == "SelectTab" && showMethod == null)
-                        {
-                            showMethod = m;
-                        }
-                    }
-                    else if (m.Name == "TryHide" && parameters.Length == 0 && tryHideMethod == null)
-                    {
-                        tryHideMethod = m;
-                    }
-                }
-
-                foreach (PropertyInfo p in type.GetProperties(DeclaredInstance))
-                {
-                    if (p.PropertyType != typeof(int) || p.GetIndexParameters().Length != 0 || p.GetGetMethod(true) == null)
-                    {
-                        continue;
-                    }
-
-                    if (p.Name == "SelectedTabIndex")
-                    {
-                        namedIndexProperty = p;
-                    }
-
-                    anyIntProperty = p;
-                    intPropertyCount++;
-                }
-            }
-
-            if (tabsField == null)
-            {
+            var selectable = tab.GetComponent<UnityEngine.UI.Selectable>();
+            if (selectable != null && !selectable.interactable)
                 return false;
-            }
 
-            PropertyInfo indexProperty = namedIndexProperty ?? (intPropertyCount == 1 ? anyIntProperty : null);
-
-            if (showMethod == null || tryHideMethod == null || indexProperty == null)
-            {
-                Logger.LogWarning($"[InventoryTabsHotkey] '{controllerType.Name}' (field '{field.Name}') has a Tab[] but is missing:" +
-                                  (showMethod == null ? "Show(Tab, bool) " : "") +
-                                  (tryHideMethod == null ? "TryHide() " : "") +
-                                  (indexProperty == null ? "SelectedTabIndex " : "") +
-                                  "a member was probably renamed in this game version.");
-                return false;
-            }
-
-            _tabsField = tabsField;
-            _showMethod = showMethod;
-            _tryHideMethod = tryHideMethod;
-            _selectedIndexProperty = indexProperty;
-            return true;
+            var group = tab.GetComponent<CanvasGroup>();
+            return group == null || group.interactable;
         }
 
-        private IReadOnlyDictionary<EInventoryTab, Tab> GetTabDictionary(InventoryScreen inventoryScreen)
+        private object GetController(InventoryScreen screen)
         {
-            if (_dictionaryResolveFailed)
+            if (_controller == null && !FindController(screen))
+                return null;
+
+            return _controller.GetValue(screen);
+        }
+
+        private bool FindController(InventoryScreen screen)
+        {
+            if (_noController)
+                return false;
+
+            foreach (PropertyInfo candidate in screen.GetType().GetProperties(Flags))
             {
+                Shape shape = BuildShape(candidate.PropertyType);
+                if (shape == null)
+                    continue;
+
+                _controller = candidate;
+                _shape = shape;
+                Plugin.LogInfo($"Found the tab controller: {candidate.Name} ({candidate.PropertyType.Name}).");
+                return true;
+            }
+
+            _noController = true;
+            Plugin.LogError("Could not find the tab controller on InventoryScreen, the hotkeys are disabled.");
+            return false;
+        }
+
+        private static Shape BuildShape(Type type)
+        {
+            if (type.IsValueType || type == typeof(string))
+                return null;
+
+            PropertyInfo tabs = null;
+            PropertyInfo index = null;
+            foreach (PropertyInfo p in type.GetProperties(Flags))
+            {
+                if (p.PropertyType == typeof(Il2CppReferenceArray<Tab>))
+                    tabs = p;
+                else if (p.Name == "SelectedTabIndex" && p.PropertyType == typeof(int))
+                    index = p;
+            }
+
+            if (tabs == null)
+                return null;
+
+            MethodInfo show = null;
+            MethodInfo tryHide = null;
+            foreach (MethodInfo m in type.GetMethods(Flags))
+            {
+                ParameterInfo[] args = m.GetParameters();
+
+                if (m.Name == "Show" && args.Length == 2 &&
+                    args[0].ParameterType == typeof(Tab) && args[1].ParameterType == typeof(bool))
+                    show = m;
+                else if (m.Name == "TryHide" && args.Length == 0)
+                    tryHide = m;
+            }
+
+            if (index == null || show == null || tryHide == null)
+            {
+                Plugin.LogWarning($"{type.Name} has a Tab array but is missing: " +
+                    (index == null ? "SelectedTabIndex " : "") +
+                    (show == null ? "Show(Tab, bool) " : "") +
+                    (tryHide == null ? "TryHide() " : ""));
                 return null;
             }
 
-            if (_tabDictionaryField == null)
-            {
-                foreach (FieldInfo field in GetAllFields(inventoryScreen.GetType()))
-                {
-                    if (typeof(IReadOnlyDictionary<EInventoryTab, Tab>).IsAssignableFrom(field.FieldType))
-                    {
-                        _tabDictionaryField = field;
-                        break;
-                    }
-                }
-
-                if (_tabDictionaryField == null)
-                {
-                    _dictionaryResolveFailed = true;
-                    Logger.LogError("[InventoryTabsHotkey] Could not find the EInventoryTab -> Tab dictionary on InventoryScreen." +
-                                    "Hotkeys are disabled (Q/E cycling still works).");
-                    return null;
-                }
-            }
-
-            return _tabDictionaryField.GetValue(inventoryScreen) as IReadOnlyDictionary<EInventoryTab, Tab>;
+            return new Shape { Tabs = tabs, Index = index, Show = show, TryHide = tryHide };
         }
 
-        private static IEnumerable<FieldInfo> GetAllFields(Type type)
+        private Tab Lookup(InventoryScreen screen, EInventoryTab tab)
         {
-            for (; type != null && type != typeof(MonoBehaviour) && type != typeof(object); type = type.BaseType)
+            if (_dictionary == null && !FindDictionary(screen))
+                return null;
+
+            object dictionary = _dictionary.GetValue(screen);
+            if (dictionary == null)
+                return null;
+
+            object[] args = { tab, null };
+            return (bool)_tryGetValue.Invoke(dictionary, args) ? args[1] as Tab : null;
+        }
+
+        private bool FindDictionary(InventoryScreen screen)
+        {
+            if (_noDictionary)
+                return false;
+
+            foreach (PropertyInfo p in screen.GetType().GetProperties(Flags))
             {
-                foreach (FieldInfo field in type.GetFields(DeclaredInstance))
+                Type type = p.PropertyType;
+                if (!type.IsGenericType)
+                    continue;
+
+                Type[] args = type.GetGenericArguments();
+                if (args.Length != 2 || args[0] != typeof(EInventoryTab) || args[1] != typeof(Tab))
+                    continue;
+
+                MethodInfo tryGetValue = Array.Find(type.GetMethods(Flags),
+                    m => m.Name == "TryGetValue" && m.GetParameters().Length == 2);
+                if (tryGetValue == null)
+                    continue;
+
+                _dictionary = p;
+                _tryGetValue = tryGetValue;
+                return true;
+            }
+
+            _noDictionary = true;
+            Plugin.LogWarning("Could not find the tab dictionary on InventoryScreen, the jump hotkeys are disabled.");
+            return false;
+        }
+    }
+
+    public class Runner : MonoBehaviour
+    {
+        private const string MenuSceneName = "MenuUIScene";
+
+        private static readonly TabAccess Tabs = new TabAccess();
+
+        public Runner(IntPtr ptr) : base(ptr) { }
+
+        private void Update()
+        {
+            if (!UnityEngine.Input.anyKeyDown)
+                return;
+
+            try
+            {
+                if (Pressed(Plugin.NextTab))
                 {
-                    yield return field;
+                    Switch(screen => Tabs.Cycle(screen, 1));
+                    return;
                 }
+
+                if (Pressed(Plugin.PreviousTab))
+                {
+                    Switch(screen => Tabs.Cycle(screen, -1));
+                    return;
+                }
+
+                if (Pressed(Plugin.NextSubTab))
+                {
+                    Switch(screen => Tabs.CycleSub(screen, 1));
+                    return;
+                }
+
+                if (Pressed(Plugin.PreviousSubTab))
+                {
+                    Switch(screen => Tabs.CycleSub(screen, -1));
+                    return;
+                }
+
+                foreach (KeyValuePair<EInventoryTab, ConfigEntry<KeyCode>> jump in Plugin.JumpKeys)
+                {
+                    if (!Pressed(jump.Value))
+                        continue;
+
+                    EInventoryTab tab = jump.Key;
+                    Switch(screen => Tabs.Jump(screen, tab));
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                Plugin.LogError(e);
             }
         }
 
-        private bool IsTypingInTextField()
+        private static void Switch(Action<InventoryScreen> action)
+        {
+            if (!Plugin.EnableInMainMenu.Value && SceneManager.GetSceneByName(MenuSceneName).isLoaded)
+                return;
+
+            // function to prevent the mod from overriding the stash search function and item rotation
+            if (IsTyping() || UnityEngine.Input.GetMouseButton(0))
+                return;
+
+            var screen = UnityEngine.Object.FindFirstObjectByType<InventoryScreen>();
+            if (screen == null || !screen.isActiveAndEnabled)
+                return;
+
+            action(screen);
+        }
+
+        private static bool Pressed(ConfigEntry<KeyCode> key)
+        {
+            return key.Value != KeyCode.None && UnityEngine.Input.GetKeyDown(key.Value);
+        }
+
+        private static bool IsTyping()
         {
             GameObject selected = EventSystem.current?.currentSelectedGameObject;
             return selected != null && selected.GetComponent<TMPro.TMP_InputField>() != null;
-        }
-
-        private bool IsHoldingLeftMouseButton()
-        {
-            return Input.GetMouseButton(0);
         }
     }
 }
