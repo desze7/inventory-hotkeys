@@ -16,7 +16,7 @@ using UnityEngine.SceneManagement;
 
 namespace desze.InventoryHotkeys
 {
-    [BepInPlugin("com.desze.invhotkeys", "desze ⁺ ₊ ˚.⋆ Inventory Hotkeys", "2.1.0")]
+    [BepInPlugin("com.desze.invhotkeys", "desze ⁺ ₊ ˚.⋆ Inventory Hotkeys", "2.1.1")]
     public class Plugin : BasePlugin
     {
         internal static ManualLogSource Logger;
@@ -464,7 +464,11 @@ namespace desze.InventoryHotkeys
             if (IsTyping() || UnityEngine.Input.GetMouseButton(0))
                 return;
 
-            var screen = UnityEngine.Object.FindFirstObjectByType<InventoryScreen>();
+            var ui = CommonUI.Instance;
+            if (ui == null)
+                return;
+
+            var screen = ui.InventoryScreen;
             if (screen == null || !screen.isActiveAndEnabled)
                 return;
 
